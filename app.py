@@ -18,6 +18,8 @@ with st.sidebar:
     taille = st.selectbox("Taille", ["", "TPE", "PME", "ETI"])
     modele = st.text_input("Modèle Ollama", Config().modele)
     avec_llm = st.checkbox("Rédiger les analyses avec le modèle", value=True)
+    ocr = st.selectbox("Lecture OCR", ["auto", "toujours", "jamais"],
+                       help="auto : seulement les pages sans texte (scans).")
 
 fichiers = st.file_uploader("Bilan et compte de résultat (PDF)", type="pdf", accept_multiple_files=True)
 repere = st.file_uploader("Repères sectoriels (facultatif, JSON ou texte)", type=["json", "txt"])
@@ -25,6 +27,7 @@ repere = st.file_uploader("Repères sectoriels (facultatif, JSON ou texte)", typ
 if st.button("Lancer l'analyse", type="primary", disabled=not (fichiers and nom)):
     config = Config()
     config.modele = modele.strip() or config.modele
+    config.ocr = ocr
     with tempfile.TemporaryDirectory() as tmp, st.status("Analyse en cours…", expanded=True) as etat:
         # Noms neutres : on ne réutilise jamais le nom de fichier envoyé comme chemin.
         chemins = []

@@ -7,6 +7,7 @@ from pathlib import Path
 RACINE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(RACINE), str(RACINE / "exemples")]
 
+import fitz
 import generer_exemple as exemple
 from afia import plan_comptable as pc
 from afia import secteur
@@ -15,6 +16,7 @@ from afia.config import Config
 from afia.controles import controler
 from afia.coordinateur import AnalyseImpossible, Coordinateur, nom_de_dossier
 from afia.extraction import extraire, lire_montant
+from afia.ocr import AgentOCR, completer, lire_reponse, page_scannee
 from afia.verification import chiffres_non_verifies, valeurs_de
 
 
@@ -122,6 +124,58 @@ class TestChaine(unittest.TestCase):
         with self.assertRaises(AnalyseImpossible):
             c.analyser(["absent.pdf"], "x")
         self.assertNotIn("..", nom_de_dossier("../../etc"))
+
+
+def scan(source, cible):
+    """Le même document sous forme d'images, comme après un passage au scanner."""
+    sortie = fitz.open()
+    for page in fitz.open(source):
+        copie = sortie.new_page(width=page.rect.width, height=page.rect.height)
+        copie.insert_image(copie.rect, stream=page.get_pixmap(dpi=100).tobytes("png"))
+    sortie.save(cible)
+    return cible
+
+
+class FauxOCR:
+    """Remplace glm-ocr : rend toujours le même petit tableau."""
+
+    def verifier(self, *modeles):
+        pass
+
+    def generer(self, consigne, *, images, **options):
+        if consigne.startswith("Text"):
+            return "ACTIF\nDisponibilités 41 000 47 500\nPASSIF\nCapital social 41 000 47 500"
+        return ("<table><tr><td>Disponibilités</td><td>41 000</td><td>47 500</td></tr>"
+                "<tr><td>Capital social</td><td>41 000</td><td>47 500</td></tr></table>")
+
+
+class TestOCR(unittest.TestCase):
+    def test_tableau_rendu_par_le_modele(self):
+        rangees = lire_reponse("<table><tr><td>Stocks</td><td></td><td>—</td><td>8 000</td></tr>"
+                               "<tr><th colspan='2'>Total</th><th>9</th></tr></table>")
+        self.assertEqual(rangees, [[("Stocks", 0, 1), ("8 000", 3, 1)], [("Total", 0, 2), ("9", 2, 1)]])
+
+    def test_titres_et_lignes_hors_tableau_recuperes(self):
+        rangees = [[("Ventes", 0, 1), ("5", 1, 1)]]
+        completes = completer(rangees, ["COMPTE DE RÉSULTAT", "Ventes 5", "• Autres charges | 800 | 700"])
+        self.assertEqual([r[0][0] for r in completes], ["COMPTE DE RÉSULTAT", "Ventes", "Autres charges"])
+
+    def test_lecture_d_un_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            texte = exemple.creer(Path(tmp) / "demo.pdf")
+            image = scan(texte, Path(tmp) / "scan.pdf")
+            self.assertFalse(page_scannee(fitz.open(texte)[0]))
+            self.assertTrue(page_scannee(fitz.open(image)[0]))
+            etats = extraire(image, ocr=AgentOCR(FauxOCR(), "faux"))
+            self.assertEqual(etats["pages_ocr"], [1, 2])
+            # le faux modèle répond le même tableau pour chaque bloc de page : montant multiple de 41 000
+            dispo = next(p for p in etats[pc.ACTIF] if p["nom"] == "Disponibilités")["valeur_n"]
+            self.assertTrue(dispo > 0 and dispo % 41000 == 0, dispo)
+
+            config = Config()
+            config.dossier_runs, config.ocr = Path(tmp) / "runs", "jamais"
+            with self.assertRaisesRegex(AnalyseImpossible, "non lue"):
+                Coordinateur(config, avec_llm=False, suivi=lambda m: None).analyser([image], "scan")
 
 
 if __name__ == "__main__":

@@ -20,11 +20,15 @@ def main(argv=None) -> int:
     p.add_argument("--donnees-secteur", help="fichier JSON ou texte de repères sectoriels")
     p.add_argument("--modele", help="modèle Ollama (défaut : qwen2.5:7b)")
     p.add_argument("--sorties", help="dossier des résultats (défaut : runs)")
-    p.add_argument("--sans-llm", action="store_true", help="chiffres et contrôles uniquement")
+    p.add_argument("--ocr", choices=["auto", "toujours", "jamais"],
+                   help="lecture des pages scannées (défaut : auto)")
+    p.add_argument("--sans-llm", action="store_true", help="chiffres et contrôles uniquement (l'OCR reste actif pour les scans)")
     p.add_argument("--refaire", action="store_true", help="ignorer les étapes déjà calculées")
     a = p.parse_args(argv)
 
     config = Config()
+    if a.ocr:
+        config.ocr = a.ocr
     if a.modele:
         config.modele = a.modele
     if a.sorties:

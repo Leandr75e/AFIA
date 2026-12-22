@@ -10,6 +10,9 @@ class Config:
     # Un modèle pour toutes les tâches par défaut ; chaque rôle peut être surchargé.
     modele: str = os.getenv("AFIA_MODELE", "qwen2.5:7b")
     modele_analyse: str = os.getenv("AFIA_MODELE_ANALYSE", "")
+    # Lecture des pages scannées : « auto » (pages sans texte), « toujours » ou « jamais ».
+    modele_ocr: str = os.getenv("AFIA_MODELE_OCR", "glm-ocr")
+    ocr: str = os.getenv("AFIA_OCR", "auto")
     num_ctx: int = int(os.getenv("AFIA_NUM_CTX", "8192"))
     delai: int = int(os.getenv("AFIA_DELAI", "900"))
     dossier_runs: Path = Path(os.getenv("AFIA_RUNS", "runs"))

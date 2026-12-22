@@ -12,6 +12,7 @@ from typing import Optional
 import fitz  # PyMuPDF
 
 from . import plan_comptable as pc
+from .ocr import page_scannee
 
 NOMBRE = re.compile(r"^\(?[-−]?(\d{1,3}(?:[\s  .]\d{3})+|\d+)(?:,\d+)?\)?\s?€?$")
 COLLE = re.compile(r"^(.*?[^\d\s][.:])(\d[\d\s]*)$")  # ex. « incorp.5000 »
@@ -166,19 +167,37 @@ def _lignes_a_barres(texte: str, num: int):
     return sortie
 
 
-def lire_lignes(chemins):
-    """Retourne les lignes (libellé + montants) dans l'ordre de lecture, avec leurs titres de section."""
+def ouvrir(chemins) -> list:
+    """Les pages de tous les documents, dans l'ordre."""
     if isinstance(chemins, (str, bytes)) or not hasattr(chemins, "__iter__"):
         chemins = [chemins]
-    pages = [page for chemin in chemins for page in fitz.open(chemin)]
+    return [page for chemin in chemins for page in fitz.open(chemin)]
+
+
+def lire_lignes(chemins, ocr=None, pages_ocr=None):
+    """Retourne les lignes (libellé + montants) dans l'ordre de lecture, avec leurs titres de section.
+
+    ocr : agent OCR, utilisé pour les pages qu'il juge nécessaires ; leurs numéros
+    sont ajoutés à pages_ocr.
+    """
     sortie = []
-    for num, page in enumerate(pages):
-        texte = page.get_text()
-        if texte.count("|") >= 15:
-            sortie += _lignes_a_barres(texte, num)
-            continue
-        for rangee in _rangees(page):
-            cellules = _cellules(rangee)
+    for num, page in enumerate(ouvrir(chemins)):
+        if ocr and ocr.necessaire(page):
+            lu = ocr.lire(page, num)
+            if pages_ocr is not None:
+                pages_ocr.append(num + 1)
+            if isinstance(lu, str):
+                sortie += _lignes_a_barres(lu, num)
+                continue
+            # mêmes traitements que pour le texte : la colonne du tableau tient lieu de position
+            rangees = [[Cellule(t, col * 100.0, (col + larg - 1) * 100.0 + 90) for t, col, larg in r] for r in lu]
+        else:
+            texte = page.get_text()
+            if texte.count("|") >= 15:
+                sortie += _lignes_a_barres(texte, num)
+                continue
+            rangees = [_cellules(r) for r in _rangees(page)]
+        for cellules in rangees:
             roles = [(r, c) for c in cellules if (r := _role_entete(c.texte))]
             if len(roles) >= 2 and all(lire_montant(c.texte) is None for c in cellules):
                 sortie.append(("entetes", roles, num))
@@ -237,7 +256,7 @@ def _affecter(ligne: Ligne, entetes, section):
     return r
 
 
-def extraire(chemins, classer=None) -> dict:
+def extraire(chemins, classer=None, ocr=None) -> dict:
     """Construit les états financiers standardisés.
 
     classer(libelles_par_section) -> {(section, libellé): poste | None} : appelé pour
@@ -246,7 +265,8 @@ def extraire(chemins, classer=None) -> dict:
     section, zone, rubrique = None, None, ""
     entetes_page, derniers = {}, []
     lignes, totaux = [], []
-    for nature, contenu, page in lire_lignes(chemins):
+    pages_ocr = []
+    for nature, contenu, page in lire_lignes(chemins, ocr, pages_ocr):
         if nature == "entetes":
             entetes_page[page] = contenu
             derniers = contenu
@@ -289,6 +309,13 @@ def extraire(chemins, classer=None) -> dict:
                 l["poste"], l["classe_par_modele"] = p, True
     notes = _arbitrer_colonnes_actif(lignes, totaux)
     etats = assembler(lignes, totaux)
+    etats["pages_ocr"] = pages_ocr
+    if pages_ocr:
+        notes.append(f"Page(s) {', '.join(map(str, pages_ocr))} lue(s) par OCR : montants transcrits par un "
+                     "modèle, à comparer avec l'original.")
+    ignorees = [str(i + 1) for i, p in enumerate(ouvrir(chemins)) if page_scannee(p) and i + 1 not in pages_ocr]
+    if ignorees:
+        notes.append(f"Page(s) {', '.join(ignorees)} sans texte et non lue(s) : OCR désactivé ou indisponible.")
     etats["notes_de_lecture"] = notes
     return etats
 

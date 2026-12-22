@@ -15,8 +15,9 @@ from . import agents, secteur as sec
 from .calcul import calculer
 from .config import Config
 from .controles import bloquant, controler
-from .extraction import classeur_llm, extraire
+from .extraction import classeur_llm, extraire, ouvrir
 from .llm import ErreurLLM, Ollama
+from .ocr import AgentOCR, page_scannee
 from .rapport import composer
 
 def _signature_du_code() -> str:
@@ -51,6 +52,8 @@ class Coordinateur:
     def __init__(self, config: Config = None, llm=None, avec_llm: bool = True, suivi=print):
         self.config = config or Config()
         self.llm = (llm or Ollama(self.config)) if avec_llm else None
+        # La lecture d'un scan reste possible sans les agents rédacteurs.
+        self.moteur_ocr = llm or Ollama(self.config)
         self.suivi = suivi
         self.dossier = None
         self.plan = []
@@ -107,6 +110,27 @@ class Coordinateur:
             self._dire(str(e))
             return False
 
+    def _agent_ocr(self, mode: str):
+        """Agent OCR prêt à servir, ou None si le mode ou la machine ne le permettent pas."""
+        try:
+            self.moteur_ocr.verifier(self.config.modele_ocr)
+        except ErreurLLM as e:
+            self.plan.append(f"OCR indisponible ({e}).")
+            self._dire(str(e))
+            return None
+        return AgentOCR(self.moteur_ocr, self.config.modele_ocr, mode,
+                        cache=self.dossier / "etapes" / "ocr", suivi=self._dire)
+
+    def _lire(self, fichiers, ocr, llm_pret: bool, reprendre: bool):
+        """Extraction : le modèle de texte ne sert qu'à classer les libellés inconnus."""
+        cle = _empreinte([f.read_bytes().hex() for f in fichiers], llm_pret and self.config.modele,
+                         ocr and [ocr.mode, ocr.modele])
+        try:
+            return self._etape("1_extraction", cle, reprendre=reprendre, fonction=lambda: extraire(
+                [str(f) for f in fichiers], classeur_llm(self.llm) if llm_pret else None, ocr))
+        except ErreurLLM as e:
+            raise AnalyseImpossible(f"Lecture des documents impossible : {e}") from e
+
     # ----- déroulé -----
     def analyser(self, fichiers, nom: str, *, secteur: str = "", ville: str = "", taille: str = "",
                  donnees_secteur=None, reprendre: bool = True) -> Path:
@@ -122,12 +146,20 @@ class Coordinateur:
         self.journal("debut", fichiers=[f.name for f in fichiers])
         llm_pret = self._modele_disponible()
 
-        # 1. Extraction (le modèle ne sert qu'à classer les libellés inconnus)
+        # 1. Extraction : l'agent OCR n'est mobilisé que si des pages l'exigent
         self._dire("1/5 Lecture des documents")
-        cle = _empreinte([f.read_bytes().hex() for f in fichiers], llm_pret and self.config.modele)
-        etats = self._etape("1_extraction", cle, reprendre=reprendre, fonction=lambda: extraire(
-            [str(f) for f in fichiers], classeur_llm(self.llm) if llm_pret else None))
-        self.plan.append(f"Lecture : {len(etats['lignes_lues'])} lignes chiffrées lues dans {len(fichiers)} document(s).")
+        mode = self.config.ocr
+        scans = mode == "toujours" or (mode == "auto" and any(page_scannee(p) for p in ouvrir([str(f) for f in fichiers])))
+        ocr = self._agent_ocr(mode) if scans else None
+        etats = self._lire(fichiers, ocr, llm_pret, reprendre)
+        if mode == "auto" and not etats["pages_ocr"] and bloquant(controler(etats)):
+            secours = self._agent_ocr("toujours")
+            if secours:
+                self._dire("Rien d'exploitable dans le texte du PDF : nouvel essai par OCR")
+                etats = self._lire(fichiers, secours, llm_pret, reprendre)
+        par_ocr = f", dont {len(etats['pages_ocr'])} page(s) par OCR" if etats["pages_ocr"] else ""
+        self.plan.append(f"Lecture : {len(etats['lignes_lues'])} lignes chiffrées lues dans "
+                         f"{len(fichiers)} document(s){par_ocr}.")
 
         # 2. Contrôles : le coordinateur décide s'il peut continuer
         self._dire("2/5 Contrôles de cohérence")
@@ -135,8 +167,9 @@ class Coordinateur:
         (self.dossier / "etapes" / "2_controles.json").write_text(
             json.dumps(controles, ensure_ascii=False, indent=1), encoding="utf-8")
         if bloquant(controles):
-            self.journal("arret", raison=controles[0]["detail"])
-            raise AnalyseImpossible(controles[0]["detail"])
+            raison = " ".join([controles[0]["detail"], *etats["notes_de_lecture"]])
+            self.journal("arret", raison=raison)
+            raise AnalyseImpossible(raison)
         ecarts = sum(not c["ok"] for c in controles)
         self.plan.append(f"Contrôles : {len(controles) - ecarts} satisfait(s), {ecarts} écart(s) signalé(s).")
 

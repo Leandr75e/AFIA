@@ -1,4 +1,5 @@
 """Client unique pour Ollama : mêmes réglages pour tous les agents."""
+import base64
 import json
 from typing import Callable, Optional
 
@@ -29,15 +30,18 @@ class Ollama:
 
     def generer(self, prompt: str, *, systeme: str = "", modele: Optional[str] = None,
                 temperature: float = 0.2, num_predict: int = 1500, format_json: bool = False,
-                suivi: Optional[Callable[[str], None]] = None) -> str:
+                suivi: Optional[Callable[[str], None]] = None, images: Optional[list] = None) -> str:
         charge = {
             "model": modele or self.config.modele,
-            "system": systeme,
             "prompt": prompt,
             "stream": True,
             # Les réglages doivent être dans « options » : ailleurs, Ollama les ignore.
             "options": {"temperature": temperature, "num_ctx": self.config.num_ctx, "num_predict": num_predict},
         }
+        if systeme:
+            charge["system"] = systeme
+        if images:
+            charge["images"] = [base64.b64encode(i).decode() for i in images]
         if format_json:
             charge["format"] = "json"
         morceaux = []

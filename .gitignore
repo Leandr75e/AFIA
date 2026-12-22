@@ -11,4 +11,3 @@ runs/
 __pycache__/
 *.pyc
 *.log
-.claude/
