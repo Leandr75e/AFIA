@@ -255,6 +255,62 @@ class TestLiasse(unittest.TestCase):
             self.assertIn("Analyse financière", doc[0].get_text(flags=0))  # flags=0 : « fi » non liés
 
 
+class TestComptesReels(unittest.TestCase):
+    """Défauts trouvés sur des comptes publiés, reproduits avec des montants fictifs."""
+
+    def document(self, dossier, pages):
+        doc = fitz.open()
+        for lignes in pages:
+            p = doc.new_page()
+            for y, cellules in lignes:
+                for x, texte in cellules:
+                    p.insert_text((x, y), texte, fontsize=8)
+        chemin = Path(dossier) / "reel.pdf"
+        doc.save(chemin)
+        return chemin
+
+    def test_case_totalement_amortie_avec_n_1(self):
+        cases = {"AP": [(900, 250)], "AQ": [(100, 350), (800, 450), (850, 550)],
+                 "AR": [(2000, 250)], "AS": [(2000, 350), (106, 550)]}
+        lignes, _ = liasse.lignes_et_totaux(cases)
+        ligne = next(l for l in lignes if "(AR)" in l["libelle"])
+        self.assertEqual((ligne["n"], ligne["n1"], ligne["amort"]), (0.0, 106, 2000))
+
+    def test_renvois_colonnes_net_et_annexes(self):
+        entete = [(40, [(40, "Bilan actif")]), (60, [(300, "Brut"), (370, "Amortissements"), (450, "Net"), (520, "Net")])]
+        actif = entete + [(80, [(40, "Stocks de marchandises (2)"), (300, "45 000"), (450, "45 000"), (520, "31 000")]),
+                          (100, [(40, "Disponibilités"), (300, "5 000"), (450, "5 000"), (520, "4 000")]),
+                          (120, [(40, "Clients et comptes rattachés"), (300, "10 000"), (450, "10 000"), (520, "10 000")])]
+        passif = [(40, [(40, "Bilan passif")]), (80, [(40, "Capital social"), (450, "20 000"), (520, "20 000")]),
+                  (100, [(40, "Résultat de l'exercice"), (450, "10 000"), (520, "5 000")]),
+                  (120, [(40, "Emprunts et dettes financières (3)"), (450, "20 000"), (520, "10 000")]),
+                  (140, [(40, "Dettes fournisseurs"), (450, "10 000"), (520, "10 000")])]
+        resultat = [(40, [(40, "Compte de résultat")]),
+                    (80, [(40, "Ventes de marchandises"), (450, "110 000"), (520, "105 000")]),
+                    (100, [(40, "Achats de marchandises"), (450, "100 000"), (520, "100 000")])]
+        annexe = [(40, [(40, "Annexe")]), (80, [(40, "Disponibilités"), (450, "999 999")]),
+                  (100, [(40, "Capital social"), (450, "888 888")])]
+        with tempfile.TemporaryDirectory() as tmp:
+            etats = extraire(self.document(tmp, [actif, passif, resultat, annexe]))
+        self.assertEqual([c["controle"] for c in controler(etats) if not c["ok"]], [])
+        stocks = next(p for p in etats[pc.ACTIF] if p["nom"] == "Stocks et en-cours")
+        self.assertEqual((stocks["valeur_n"], stocks["valeur_n_1"]), (45000, 31000))
+
+    def test_bilan_desequilibre_arrete_l_analyse(self):
+        page = [(40, [(40, "Bilan actif")]), (80, [(40, "Disponibilités"), (450, "5 000")]),
+                (100, [(40, "Capital social"), (450, "90 000")])]
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Config()
+            config.dossier_runs, config.ocr = Path(tmp), "jamais"
+            with self.assertRaisesRegex(AnalyseImpossible, "équilibre"):
+                Coordinateur(config, avec_llm=False).analyser([self.document(tmp, [page])], "Déséquilibre")
+
+    def test_niveau_dit_comme_une_amelioration(self):
+        matiere = "Marge d'exploitation en progrès (2,9 %)"
+        self.assertTrue(any("variation absente" in d for d in agents.defauts(
+            "La marge d'exploitation s'est améliorée de 2,9 %.", matiere)))
+
+
 class TestSirene(unittest.TestCase):
     def test_siren_invalide(self):
         with self.assertRaises(sirene.ErreurSirene):

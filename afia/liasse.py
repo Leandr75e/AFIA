@@ -230,7 +230,9 @@ def lire(cellules, codes, montant):
 
 def _colonne_apprise(cases, rang, codes):
     """Position habituelle de la colonne `rang` d'après les lignes où toutes les colonnes sont remplies."""
-    xs = [cases[c][rang][1] for c in codes if c in cases and len(cases[c]) == 2]
+    # Trois montants (amortissements, net, N-1) ne laissent aucun doute sur les colonnes ; à défaut, deux.
+    xs = ([cases[c][rang][1] for c in codes if c in cases and len(cases[c]) == 3]
+          or [cases[c][rang][1] for c in codes if c in cases and len(cases[c]) == 2])
     return sorted(xs)[len(xs) // 2] if xs else None
 
 
@@ -241,8 +243,11 @@ def _net(brut, apres, colonnes):
     if len(v) >= 3:
         return v[0], v[1], v[2]
     if len(v) == 2:
-        if brut is not None and abs(v[0] - brut) <= 1:  # pas d'amortissement : net puis N-1
-            return 0.0, v[0], v[1]
+        if brut is not None and abs(v[0] - brut) <= 1:
+            x = apres[0][1]
+            if x_amort is not None and x_net is not None and abs(x - x_amort) < abs(x - x_net):
+                return brut, 0.0, v[1]  # totalement amorti : amortissements puis N-1, net laissé vide
+            return 0.0, v[0], v[1]  # pas d'amortissement : net puis N-1
         return v[0], v[1], None
     if len(v) == 1:
         x = apres[0][1]

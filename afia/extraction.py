@@ -76,6 +76,9 @@ def _rangees(page):
     return rangees
 
 
+_RENVOI = re.compile(r"\([1-9]\)")
+
+
 def _cellules(rangee):
     """Fusionne les mots d'une rangée en cellules (libellés et montants)."""
     # « Capital [dont versé 400 000] » : ce qui est entre crochets appartient au libellé.
@@ -97,6 +100,8 @@ def _cellules(rangee):
             if not texte:
                 continue
         m = COLLE.match(texte)
+        if _RENVOI.fullmatch(texte):  # « (2) » après un libellé : un renvoi de bas de page, pas -2 €
+            continue
         if m and lire_montant(m.group(2)) is not None:
             coupe = x0 + (x1 - x0) * len(m.group(1)) / len(texte)
             morceaux.append((x0, coupe, m.group(1), y1 - y0))
@@ -207,6 +212,10 @@ def _lignes_de_page(cellules_par_rangee, num, sortie):
     for cellules in cellules_par_rangee:
         roles = [(r, c) for c in cellules if (r := _role_entete(c.texte))]
         if len(roles) >= 2 and all(lire_montant(c.texte) is None for c in cellules):
+            # « Net 2024 | Net 2023 », les dates sur la rangée du dessous : la seconde colonne est N-1.
+            nets = [i for i, (r, _) in enumerate(roles) if r == "n"]
+            if len(nets) == 2 and not any(r == "n1" for r, _ in roles):
+                roles[nets[1]] = ("n1", roles[nets[1]][1])
             sortie.append(("entetes", roles, num))
             for c in cellules:
                 if not _role_entete(c.texte):
@@ -229,7 +238,32 @@ def _lignes_de_page(cellules_par_rangee, num, sortie):
             sortie.append(("ligne", courante, num))
 
 
-def lire_lignes(chemins, ocr=None, pages_ocr=None):
+_TITRE_ETAT = re.compile(r"(bilan (actif|passif)|compte de resultat)( suite)?( \d \d)?")
+
+
+def _pages_d_etats(pages):
+    """Les pages titrées « Bilan actif », « Bilan passif » et « Compte de résultat » d'un long document.
+
+    Un rapport complet répète les mêmes montants dans ses synthèses, ses tableaux
+    analytiques et ses annexes : les lire tous les additionnerait. None si les trois
+    états ne sont pas tous titrés, ou si le document contient une liasse fiscale.
+    """
+    retenues, trouves = set(), set()
+    for i, page in enumerate(pages):
+        if liasse.codes_de_page(_mots(page)):
+            return None
+        if len(re.findall(r"\d{3}", page.get_text())) < 8:  # un sommaire, pas un état chiffré
+            continue
+        for rangee in _rangees(page):
+            titre = pc.normaliser(" ".join(w[4] for w in rangee)).replace("(", "").replace(")", "")
+            m = _TITRE_ETAT.fullmatch(titre)
+            if m:
+                retenues.add(i)
+                trouves.add(m.group(2) or "resultat")
+    return retenues if trouves == {"actif", "passif", "resultat"} else None
+
+
+def lire_lignes(chemins, ocr=None, pages_ocr=None, pages_etats=None):
     """Retourne les lignes (libellé + montants) dans l'ordre de lecture, avec leurs titres de section.
 
     ocr : agent OCR, utilisé pour les pages qu'il juge nécessaires ; leurs numéros
@@ -239,8 +273,14 @@ def lire_lignes(chemins, ocr=None, pages_ocr=None):
     sortie, num = [], -1
     for pages in _documents(chemins):
         texte_libre, formulaire = [], []
-        for page in pages:
+        retenues = _pages_d_etats(pages)
+        for i, page in enumerate(pages):
             num += 1
+            if retenues is not None:
+                if i not in retenues:
+                    continue
+                if pages_etats is not None:
+                    pages_etats.append(num + 1)
             if ocr and ocr.necessaire(page):
                 lu = ocr.lire(page, num)
                 if pages_ocr is not None:
@@ -314,8 +354,8 @@ def extraire(chemins, classer=None, ocr=None) -> dict:
     section, zone, rubrique = None, None, ""
     entetes_page, derniers = {}, []
     lignes, totaux = [], []
-    pages_ocr = []
-    for nature, contenu, page in lire_lignes(chemins, ocr, pages_ocr):
+    pages_ocr, pages_etats = [], []
+    for nature, contenu, page in lire_lignes(chemins, ocr, pages_ocr, pages_etats):
         if nature == "liasse":
             lignes += contenu[0]
             totaux += contenu[1]
@@ -345,6 +385,8 @@ def extraire(chemins, classer=None, ocr=None) -> dict:
         if section_ligne is None:
             continue
         nom = pc.normaliser(ligne.libelle)
+        if nom.startswith("dont "):  # « Dont à plus d'un an » : détail d'un montant déjà compté
+            continue
         if pc.TOTAUX.search(nom) or (zone == "resultat" and nom.startswith("resultat")):
             totaux.append({"libelle": ligne.libelle, "section": section_ligne, **valeurs})
             continue
@@ -364,6 +406,9 @@ def extraire(chemins, classer=None, ocr=None) -> dict:
     if any(l["libelle"].endswith(")") and l.get("montants") == [] for l in lignes):
         notes.append("Liasse fiscale reconnue : montants lus case par case grâce aux codes du formulaire "
                      "(pages 2050 à 2053 ; les annexes ne sont pas lues).")
+    if pages_etats:
+        notes.append(f"Seules les pages titrées bilan et compte de résultat ont été lues : "
+                     f"{', '.join(map(str, pages_etats))}.")
     etats = assembler(lignes, totaux)
     etats["pages_ocr"] = pages_ocr
     if pages_ocr:

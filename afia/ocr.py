@@ -12,6 +12,7 @@ import unicodedata
 from html.parser import HTMLParser
 from pathlib import Path
 
+import fitz
 import numpy as np
 from PIL import Image
 
@@ -254,4 +255,8 @@ class AgentOCR:
 
 def page_scannee(page) -> bool:
     chiffres = sum(any(c.isdigit() for c in mot[4]) for mot in page.get_text("words"))
-    return chiffres < 5 and bool(page.get_images() or len(page.get_drawings()) > 30)
+    if chiffres < 5:
+        return bool(page.get_images() or len(page.get_drawings()) > 30)
+    # Un tableau collé en image sous un en-tête de page : peu de texte, une grande image.
+    surface = sum(fitz.Rect(i["bbox"]).get_area() for i in page.get_image_info())
+    return surface > 0.4 * page.rect.get_area() and len(page.get_text()) < 400

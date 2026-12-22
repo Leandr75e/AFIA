@@ -99,9 +99,24 @@ Variables d'environnement : `AFIA_OLLAMA_URL`, `AFIA_MODELE`, `AFIA_MODELE_ANALY
 
 Sur un portable (RTX 4050, 6 Go de VRAM) : environ une minute avec le modèle, une seconde sans ; compter en plus 10 à 40 secondes par page scannée.
 
+## Essai sur des comptes réels
+
+Décembre 2026, sur les comptes 2024 publiés par quatre sociétés publiques locales :
+
+| Document | Résultat après correction |
+|---|---|
+| Comptes avec liasse 2050 à 2053 | équilibre et totaux retrouvés à 1 € près |
+| États financiers d'expert-comptable (30 pages avec annexes) | totaux retrouvés à quelques euros d'arrondi près |
+| Rapport ne contenant que des tableaux de synthèse | analyse refusée, faute d'états complets |
+| États collés en image dans un rapport | **échec** : l'OCR lit mal ces tableaux, l'analyse est refusée |
+
+Cet essai a révélé des défauts que les documents d'exemple ne montraient pas : annexes additionnées aux états,
+renvois « (2) » lus comme des montants, colonnes « Net » confondues, case totalement amortie mal lue. Ils sont
+corrigés et couverts par des tests. Quatre documents ne font pas une mesure d'erreur : c'est un premier essai.
+
 ## État du projet
 
-Commencé il y a deux ans pour le plaisir (une première version a fait l'objet d'une thèse), réécrit et terminé en accéléré en décembre 2026. Le produit est complet mais **n'a pas encore servi sur un dossier réel** : il est testé sur des documents d'exemple et fictifs.
+Commencé il y a deux ans pour le plaisir (une première version a fait l'objet d'une thèse), réécrit et terminé en accéléré en décembre 2026. Le produit est complet mais **n'a pas encore servi sur un dossier réel** : il est testé sur des documents d'exemple, des montants fictifs et les quelques comptes publiés décrits ci-dessus.
 
 ## Limites
 

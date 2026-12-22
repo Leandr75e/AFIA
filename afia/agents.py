@@ -90,8 +90,9 @@ def _passages(matiere: str, grandeur: str) -> set:
 
 def _variations(texte: str) -> set:
     """Les « baisse de 6 500 € » et « hausse de 10,5 % » : (sens, valeur). Un niveau dit comme un écart est faux."""
-    motif = rf"\b({MONTE}|{DESCEND})\s+de\s+(\d[\d\s\u00a0\u202f]*(?:,\d+)?)\s*(€|%)"
-    return {(1 if re.fullmatch(MONTE, mot, re.IGNORECASE) else -1, re.sub(r"\s", "", valeur) + unite)
+    monte, descend = rf"(?:{MONTE}|amélior\w+)", rf"(?:{DESCEND}|dégrad\w+)"
+    motif = rf"\b({monte}|{descend})\s+de\s+(\d[\d\s\u00a0\u202f]*(?:,\d+)?)\s*(€|%)"
+    return {(1 if re.fullmatch(monte, mot, re.IGNORECASE) else -1, re.sub(r"\s", "", valeur) + unite)
             for mot, valeur, unite in re.findall(motif, texte, re.IGNORECASE)}
 
 

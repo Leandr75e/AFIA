@@ -6,7 +6,8 @@ import re
 
 from . import plan_comptable as pc
 
-TOLERANCE = 1.0
+TOLERANCE = 5.0  # les comptes réels arrondissent ligne par ligne
+ECART_REDHIBITOIRE = 0.02  # écart actif / passif au-delà duquel l'analyse s'arrête
 
 
 def somme(etats, section, cle="valeur_n", postes=None):
@@ -35,6 +36,15 @@ def controler(etats) -> list:
         ajouter("Lecture des états", False, "Aucun montant exploitable n'a été lu dans le document "
                 "(PDF scanné sans couche texte, ou mise en page non reconnue).", "bloquant")
         return sorties
+
+    # Un bilan lu à moitié ou très déséquilibré : mieux vaut ne rien conclure que conclure sur du faux.
+    a, p = somme(etats, pc.ACTIF), somme(etats, pc.PASSIF)
+    if (a or p) and (a <= 0 or p <= 0 or abs(a - p) > ECART_REDHIBITOIRE * max(a, p)):
+        actif, passif = (f"{v:,.0f} €".replace(",", " ") for v in (a, p))
+        ajouter("Bilan exploitable", False,
+                f"Le bilan lu ne s'équilibre pas (actif {actif}, passif {passif}) : les montants ne sont pas "
+                "fiables et aucun diagnostic n'est produit. Fournissez seulement les pages du bilan et du compte "
+                "de résultat.", "bloquant")
 
     for annee, cle, libelle in (("n", "valeur_n", "N"), ("n_1", "valeur_n_1", "N-1")):
         if dispo[annee]["bilan"]:

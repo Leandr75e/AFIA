@@ -175,7 +175,9 @@ class Coordinateur:
         scans = mode == "toujours" or (mode == "auto" and any(page_scannee(p) for p in ouvrir([str(f) for f in fichiers + anciens])))
         ocr = self._agent_ocr(mode) if scans else None
         etats = self._lire(fichiers, ocr, llm_pret, reprendre)
-        if mode == "auto" and not etats["pages_ocr"] and bloquant(controler(etats)):
+        # Relire tout un long rapport par OCR prendrait des dizaines de minutes : réservé aux documents courts.
+        if (mode == "auto" and not etats["pages_ocr"] and bloquant(controler(etats))
+                and (not etats["lignes_lues"] or len(ouvrir([str(f) for f in fichiers])) <= 8)):
             secours = self._agent_ocr("toujours")
             if secours:
                 self._dire("Rien d'exploitable dans le texte du PDF : nouvel essai par OCR")
@@ -194,7 +196,8 @@ class Coordinateur:
         (self.dossier / "etapes" / "2_controles.json").write_text(
             json.dumps(controles, ensure_ascii=False, indent=1), encoding="utf-8")
         if bloquant(controles):
-            raison = " ".join([controles[0]["detail"], *etats["notes_de_lecture"]])
+            raison = " ".join([*(c["detail"] for c in controles if c["gravite"] == "bloquant"),
+                               *etats["notes_de_lecture"]])
             self.journal("arret", raison=raison)
             raise AnalyseImpossible(raison)
         ecarts = sum(not c["ok"] for c in controles)
