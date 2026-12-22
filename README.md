@@ -70,6 +70,8 @@ python -m afia exemples/menuiserie_fictive.pdf --nom "Menuiserie Exemple" \
 
 Le rapport est écrit dans `runs/<nom>/rapport.md`. Interface web : `streamlit run app.py`.
 
+L'exemple contient volontairement un libellé libre (« Loyer de l'atelier et électricité ») : avec `--sans-llm`, il reste non rattaché et les contrôles le signalent.
+
 | Option | Rôle |
 |---|---|
 | `--donnees-secteur fichier` | repères sectoriels (JSON ou texte). Sans ce fichier, AFIA écrit la demande de recherche à soumettre à l'outil de votre choix |
