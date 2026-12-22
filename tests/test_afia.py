@@ -2,6 +2,7 @@
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 RACINE = Path(__file__).resolve().parents[1]
@@ -10,7 +11,9 @@ sys.path[:0] = [str(RACINE), str(RACINE / "exemples")]
 import fitz
 import generer_exemple as exemple
 from afia import plan_comptable as pc
-from afia import secteur
+from afia import agents, liasse, secteur, sirene
+from afia.diagnostic import diagnostiquer
+from afia.pdf import en_pdf
 from afia.calcul import calculer
 from afia.config import Config
 from afia.controles import controler
@@ -35,8 +38,8 @@ class FauxModele:
             return f'{{"numero": {numero}}}'
         self.appels += 1
         if "version précédente" in prompt:
-            return "Le résultat net atteint 28 500 €."
-        return "Le résultat net atteint 28 500 € et la trésorerie 999 999 €."
+            return "Les constats sont repris ici."
+        return "La trésorerie atteint 999 999 €, au-dessus de la moyenne du secteur."
 
 
 class TestLecture(unittest.TestCase):
@@ -100,6 +103,37 @@ class TestChaine(unittest.TestCase):
         self.assertEqual(positions, {"Marge nette": "dans la fourchette", "Liquidité générale": "au-dessus",
                                      "Délai clients (hors correction de TVA)": "proche du repère"})
 
+    def test_causes_exactes(self):
+        r = calculer(self.etats)
+        effets = diagnostiquer(self.etats, r)["effets"]
+        for cle, indicateur in (("resultat", "resultat_net"), ("bfr", "besoin_en_fonds_de_roulement"),
+                                ("tresorerie", "tresorerie_nette")):
+            self.assertAlmostEqual(sum(e for _, e in effets[cle]), r["n"][indicateur] - r["n_1"][indicateur], msg=cle)
+        self.assertEqual(max(effets["bfr"], key=lambda e: e[1]), ("créances clients", 15000))
+
+    def test_diagnostic(self):
+        d = diagnostiquer(self.etats, calculer(self.etats))
+        titres = [c.titre for c in d["vigilances"]]
+        self.assertIn("Besoin en fonds de roulement en hausse, porté par la hausse des créances clients", titres)
+        self.assertIn("Trésorerie en baisse, à 41 000 €", titres)
+        self.assertEqual(d["avis"], "Situation globalement saine sur les indicateurs calculés.")
+        self.assertTrue(all(c.action for c in d["recommandations"]))
+
+    def test_texte_du_modele_refuse(self):
+        matiere = "- Le besoin en fonds de roulement passe de 14 000 € à 28 500 €."
+        self.assertEqual(agents.defauts("Le besoin passe de 14 000 € à 28 500 €.", matiere), [])
+        for texte in ("Il atteint 31 000 €.", "Il monte grâce aux ventes.", "Cela reste dans la moyenne du secteur.",
+                      "Il faudrait réduire les stocks.", "La trésorerie pourrait baisser."):
+            self.assertTrue(agents.defauts(texte, matiere), texte)
+
+    def test_sens_inverse_refuse(self):
+        matiere = ("- Le résultat net passe de 14 200 € à 28 500 €. "
+                   "Ce qui l'a pénalisé : la hausse des charges de personnel (18 000 €).")
+        self.assertEqual(agents.defauts("La hausse des charges de personnel (18 000 €) pèse sur le résultat.", matiere), [])
+        self.assertTrue(agents.defauts("Une trésorerie en baisse de 41 000 €.", "- Trésorerie en baisse, à 41 000 €"))
+        for texte in ("Une réduction des charges de personnel de 18 000 €.", "La baisse du résultat net est nette."):
+            self.assertTrue(agents.defauts(texte, matiere), texte)
+
     def test_coordinateur(self):
         config = Config()
         config.dossier_runs = Path(self.tmp.name) / "runs"
@@ -107,7 +141,8 @@ class TestChaine(unittest.TestCase):
         messages = []
         c = Coordinateur(config, llm=faux, suivi=messages.append)
         rapport = c.analyser([self.pdf], "Démo / ..", secteur="Menuiserie").read_text(encoding="utf-8")
-        self.assertIn("## Diagnostic et recommandations", rapport)
+        self.assertIn("## Synthèse", rapport)
+        self.assertIn("Actions recommandées", rapport)
         self.assertNotIn("999 999", rapport)  # chiffre inventé : réécrit à la demande du coordinateur
         self.assertTrue((c.dossier / "recherche_sectorielle.txt").exists())
         self.assertEqual(c.dossier.parent, config.dossier_runs)
@@ -120,7 +155,9 @@ class TestChaine(unittest.TestCase):
         config = Config()
         config.dossier_runs = Path(self.tmp.name) / "runs2"
         c = Coordinateur(config, avec_llm=False, suivi=lambda m: None)
-        self.assertIn("Chiffres clés", c.analyser([self.pdf], "x").read_text(encoding="utf-8"))
+        rapport = c.analyser([self.pdf], "x").read_text(encoding="utf-8")
+        self.assertIn("Chiffres clés", rapport)
+        self.assertIn("Ce qui a fait varier le résultat net", rapport)  # sans modèle, le diagnostic est complet
         with self.assertRaises(AnalyseImpossible):
             c.analyser(["absent.pdf"], "x")
         self.assertNotIn("..", nom_de_dossier("../../etc"))
@@ -147,6 +184,91 @@ class FauxOCR:
             return "ACTIF\nDisponibilités 41 000 47 500\nPASSIF\nCapital social 41 000 47 500"
         return ("<table><tr><td>Disponibilités</td><td>41 000</td><td>47 500</td></tr>"
                 "<tr><td>Capital social</td><td>41 000</td><td>47 500</td></tr></table>")
+
+
+def liasse_fictive(chemin):
+    """Quatre pages au format des codes de la liasse 2050-2053, avec des montants inventés."""
+    def page(numero, lignes, colonnes):
+        p = doc.new_page()
+        p.insert_text((400, 40), f"DGFiP N° {numero}-SD")
+        for i, cases in enumerate(lignes):
+            y = 80 + 18 * i
+            p.insert_text((40, y), "Libellé de la ligne", fontsize=8)
+            for code, montants in cases:
+                p.insert_text((colonnes[code], y), code, fontsize=8)
+                for x, v in montants:
+                    p.insert_text((x, y), v, fontsize=8)
+
+    doc = fitz.open()
+    page(2050, [[("BT", [(310, "8 000")]), ("BU", [(510, "8 000")])],
+                [("BX", [(310, "72 000")]), ("BY", [(430, "2 000"), (510, "70 000")])],
+                [("CF", [(310, "41 000")]), ("CG", [(510, "41 000")])],
+                [("AP", [(310, "150 000")]), ("AQ", [(430, "150 000")])],
+                [("CO", [(310, "271 000")]), ("1A", [(430, "152 000"), (510, "119 000")])]],
+         {"BT": 280, "BX": 280, "CF": 280, "AP": 280, "CO": 280, "BU": 385, "BY": 385, "CG": 385, "AQ": 385, "1A": 385})
+    page(2051, [[("DA", [(500, "50 000")])], [("DI", [(500, "28 500")])], [("DX", [(500, "40 500")])],
+                [("EE", [(500, "119 000")])]], {"DA": 465, "DI": 465, "DX": 465, "EE": 465})
+    page(2052, [[("FC", [(500, "60 000")])], [("FF", [(500, "20 000")])], [("FT", [(500, "-2 000")])],
+                [("FW", [(500, "47 500")])]], {"FC": 450, "FF": 450, "FT": 450, "FW": 450})
+    page(2053, [[("HD", [(500, "1 000")])], [("HK", [(500, "7 000")])], [("HL", [(500, "81 000")])],
+                [("HN", [(500, "28 500")])]], {"HD": 465, "HK": 465, "HL": 465, "HN": 465})
+    annexe = doc.new_page()
+    annexe.insert_text((50, 60), "Terrains")
+    annexe.insert_text((400, 60), "999 999")
+    doc.save(chemin)
+
+
+class TestLiasse(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.pdf = Path(self.tmp.name) / "liasse.pdf"
+        liasse_fictive(self.pdf)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_lecture_par_codes(self):
+        etats = extraire(str(self.pdf))
+        lus = {l["libelle"].rsplit("(", 1)[1].rstrip(")"): l["n"] for l in etats["lignes_lues"]}
+        self.assertEqual((lus["BX"], lus["CF"], lus["AP"], lus["DX"], lus["FT"], lus["HK"]),
+                         (70000, 41000, 0, 40500, -2000, 7000))  # AP : totalement amorti
+        self.assertNotIn(999999, lus.values())  # les annexes ne sont pas lues
+        r = calculer(etats)["n"]
+        self.assertEqual(r["resultat_net"], 28500)
+        self.assertTrue(all(c["ok"] for c in controler(etats)), [c for c in controler(etats) if not c["ok"]])
+
+    def test_transcription_ocr(self):
+        texte = "DGFiP N° 2050-SD\nClients (3)\nBX\n72 000\nBY\n2 000\n70 000\nDisponibilités\nCF\n41 000\nCG\n41 000\nTitre"
+        rangees = liasse.rangees_du_texte(texte)
+        self.assertEqual([[c[0] for c in r] for r in rangees],
+                         [["BX", "72 000"], ["BY", "2 000", "70 000"], ["CF", "41 000"], ["CG", "41 000"]])
+        self.assertTrue(liasse.est_un_texte_de_liasse(texte))
+        self.assertFalse(liasse.est_un_texte_de_liasse("Bilan\nTotal actif\n316 000"))
+
+    def test_exercice_precedent(self):
+        c = Coordinateur(Config(dossier_runs=Path(self.tmp.name)), avec_llm=False, suivi=lambda m: None)
+        rapport = c.analyser([self.pdf], "x", fichiers_n1=[self.pdf])
+        texte = rapport.read_text(encoding="utf-8")
+        self.assertIn("Colonne N-1", texte)
+        self.assertIn("Équilibre du bilan N-1", texte)
+        with fitz.open(rapport.with_suffix(".pdf")) as doc:
+            self.assertIn("Analyse financière", doc[0].get_text(flags=0))  # flags=0 : « fi » non liés
+
+
+class TestSirene(unittest.TestCase):
+    def test_siren_invalide(self):
+        with self.assertRaises(sirene.ErreurSirene):
+            sirene.fiche("123")
+
+    def test_fiche(self):
+        reponse = mock.Mock(status_code=200)
+        reponse.json.return_value = {"uniteLegale": {"categorieEntreprise": "PME", "periodesUniteLegale": [
+            {"denominationUniteLegale": "EXEMPLE SARL", "activitePrincipaleUniteLegale": "43.32A"}]}}
+        with mock.patch.object(sirene.requests, "get", return_value=reponse) as get, \
+                mock.patch.object(sirene, "cle_api", return_value="cle"):
+            self.assertEqual(sirene.fiche("123 456 789"),
+                             {"nom": "EXEMPLE SARL", "secteur": "code APE 43.32A", "taille": "PME"})
+        self.assertTrue(get.call_args[0][0].endswith("/siren/123456789"))
 
 
 class TestOCR(unittest.TestCase):

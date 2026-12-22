@@ -50,15 +50,18 @@ def controler(etats) -> list:
     # Totaux écrits dans le document contre la somme des lignes lues.
     groupes = (
         (r"^total des produits d ?exploitation", pc.PRODUITS, ("Ventes", "Production", "Subventions", "Reprises sur amortissements",
-                                                              "Transferts", "Autres produits")),
+                                                              "Transferts", "Autres produits",
+                                                              "Produits des cessions")),
         (r"^total des produits financiers", pc.PRODUITS, ("Produits financiers", "Reprises sur provisions", "Produits nets")),
         (r"^total des produits exceptionnels", pc.PRODUITS, ("Produits exceptionnels", "Reprises exceptionnelles")),
         (r"^total des charges d ?exploitation", pc.CHARGES, ("Achats", "Variations", "Autres achats", "Impôts, taxes", "Salaires",
-                                                             "Charges sociales", "Dotations aux", "Autres charges")),
+                                                             "Charges sociales", "Dotations aux", "Autres charges",
+                                                             "Valeurs comptables")),
         (r"^total des charges financieres", pc.CHARGES, ("Charges financières", "Charges nettes")),
         (r"^total des charges exceptionnelles", pc.CHARGES, ("Charges exceptionnelles", "Dotations exceptionnelles",
                                                              "Amortissements dérogatoires")),
     )
+    groupes += ((r"^total general actif", pc.ACTIF, ("",)), (r"^total general passif", pc.PASSIF, ("",)))
     for total in etats.get("totaux_du_document", []):
         nom = pc.normaliser(total["libelle"])
         for motif, section, prefixes in groupes:

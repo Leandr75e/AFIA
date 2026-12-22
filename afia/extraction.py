@@ -11,6 +11,7 @@ from typing import Optional
 
 import fitz  # PyMuPDF
 
+from . import liasse
 from . import plan_comptable as pc
 from .ocr import page_scannee
 
@@ -29,6 +30,7 @@ class Cellule:
     texte: str
     x0: float
     x1: float
+    y: float = 0.0
 
     @property
     def centre(self):
@@ -167,59 +169,106 @@ def _lignes_a_barres(texte: str, num: int):
     return sortie
 
 
-def ouvrir(chemins) -> list:
-    """Les pages de tous les documents, dans l'ordre."""
+def _documents(chemins) -> list:
     if isinstance(chemins, (str, bytes)) or not hasattr(chemins, "__iter__"):
         chemins = [chemins]
-    return [page for chemin in chemins for page in fitz.open(chemin)]
+    return [list(fitz.open(chemin)) for chemin in chemins]
+
+
+def ouvrir(chemins) -> list:
+    """Les pages de tous les documents, dans l'ordre."""
+    return [page for pages in _documents(chemins) for page in pages]
+
+
+def _mots(page) -> list:
+    """Un mot par cellule, avec sa hauteur sur la page : pour la lecture par codes."""
+    return [[Cellule(w[4], w[0], w[2], (w[1] + w[3]) / 2) for w in r] for r in _rangees(page)]
+
+
+def _montants_de_zone(cellules) -> list:
+    """Les montants d'une case, « 12 000 » écrit en deux mots compris."""
+    mots = [(c.x0, c.y - 5, c.x1, c.y + 5, c.texte) for c in sorted(cellules, key=lambda c: c.x0)]
+    return [(v, c.centre) for c in _cellules(mots) if (v := lire_montant(c.texte)) is not None]
+
+
+def _page_de_liasse(rangees, texte=None):
+    """(lignes, totaux) si la page est une page de liasse 2050-2053, sinon None."""
+    if texte is None:
+        codes = liasse.codes_de_page(rangees)
+    else:  # transcription OCR : chaque rangée commence par son code
+        codes = [r[0] for r in rangees]
+    if not codes:
+        return None
+    cellules = [c for r in rangees for c in r]
+    return liasse.lignes_et_totaux(liasse.lire(cellules, codes, _montants_de_zone))
+
+
+def _lignes_de_page(cellules_par_rangee, num, sortie):
+    for cellules in cellules_par_rangee:
+        roles = [(r, c) for c in cellules if (r := _role_entete(c.texte))]
+        if len(roles) >= 2 and all(lire_montant(c.texte) is None for c in cellules):
+            sortie.append(("entetes", roles, num))
+            for c in cellules:
+                if not _role_entete(c.texte):
+                    sortie.append(("titre", c.texte, num))
+            continue
+        courante = None
+        for c in cellules:
+            v = lire_montant(c.texte)
+            if v is None:
+                if courante:
+                    sortie.append(("ligne", courante, num))
+                courante = Ligne(c.texte, [], c.x0, num)
+            elif courante:
+                courante.valeurs.append((v, c))
+            elif sortie and sortie[-1][0] == "ligne" and not sortie[-1][1].valeurs:
+                # libellé sur deux lignes : les montants, centrés, forment leur propre rangée
+                courante = sortie.pop()[1]
+                courante.valeurs.append((v, c))
+        if courante:
+            sortie.append(("ligne", courante, num))
 
 
 def lire_lignes(chemins, ocr=None, pages_ocr=None):
     """Retourne les lignes (libellé + montants) dans l'ordre de lecture, avec leurs titres de section.
 
     ocr : agent OCR, utilisé pour les pages qu'il juge nécessaires ; leurs numéros
-    sont ajoutés à pages_ocr.
+    sont ajoutés à pages_ocr. Dans un document qui contient une liasse fiscale,
+    seules les pages 2050 à 2053 sont lues (les annexes répètent les mêmes montants).
     """
-    sortie = []
-    for num, page in enumerate(ouvrir(chemins)):
-        if ocr and ocr.necessaire(page):
-            lu = ocr.lire(page, num)
-            if pages_ocr is not None:
-                pages_ocr.append(num + 1)
-            if isinstance(lu, str):
-                sortie += _lignes_a_barres(lu, num)
-                continue
-            # mêmes traitements que pour le texte : la colonne du tableau tient lieu de position
-            rangees = [[Cellule(t, col * 100.0, (col + larg - 1) * 100.0 + 90) for t, col, larg in r] for r in lu]
-        else:
-            texte = page.get_text()
-            if texte.count("|") >= 15:
-                sortie += _lignes_a_barres(texte, num)
-                continue
-            rangees = [_cellules(r) for r in _rangees(page)]
-        for cellules in rangees:
-            roles = [(r, c) for c in cellules if (r := _role_entete(c.texte))]
-            if len(roles) >= 2 and all(lire_montant(c.texte) is None for c in cellules):
-                sortie.append(("entetes", roles, num))
-                for c in cellules:
-                    if not _role_entete(c.texte):
-                        sortie.append(("titre", c.texte, num))
-                continue
-            courante = None
-            for c in cellules:
-                v = lire_montant(c.texte)
-                if v is None:
-                    if courante:
-                        sortie.append(("ligne", courante, num))
-                    courante = Ligne(c.texte, [], c.x0, num)
-                elif courante:
-                    courante.valeurs.append((v, c))
-                elif sortie and sortie[-1][0] == "ligne" and not sortie[-1][1].valeurs:
-                    # libellé sur deux lignes : les montants, centrés, forment leur propre rangée
-                    courante = sortie.pop()[1]
-                    courante.valeurs.append((v, c))
-            if courante:
-                sortie.append(("ligne", courante, num))
+    sortie, num = [], -1
+    for pages in _documents(chemins):
+        texte_libre, formulaire = [], []
+        for page in pages:
+            num += 1
+            if ocr and ocr.necessaire(page):
+                lu = ocr.lire(page, num)
+                if pages_ocr is not None:
+                    pages_ocr.append(num + 1)
+                if isinstance(lu, str) and liasse.est_un_texte_de_liasse(lu):
+                    cases = [[Cellule(*c) for c in r] for r in liasse.rangees_du_texte(lu)]
+                    formulaire.append(("liasse", _page_de_liasse(cases, texte=lu), num))
+                    continue
+                if isinstance(lu, str):
+                    texte_libre += _lignes_a_barres(lu, num)
+                    continue
+                # mêmes traitements que pour le texte : la colonne du tableau tient lieu de position
+                rangees = [[Cellule(t, col * 100.0, (col + larg - 1) * 100.0 + 90, i * 100.0) for t, col, larg in r]
+                           for i, r in enumerate(lu)]
+                pour_codes = rangees
+            else:
+                texte = page.get_text()
+                if texte.count("|") >= 15:
+                    texte_libre += _lignes_a_barres(texte, num)
+                    continue
+                rangees = [_cellules(r) for r in _rangees(page)]
+                pour_codes = _mots(page)
+            lu_liasse = _page_de_liasse(pour_codes)
+            if lu_liasse is None:
+                _lignes_de_page(rangees, num, texte_libre)
+            else:
+                formulaire.append(("liasse", lu_liasse, num))
+        sortie += formulaire or texte_libre
     return sortie
 
 
@@ -267,6 +316,10 @@ def extraire(chemins, classer=None, ocr=None) -> dict:
     lignes, totaux = [], []
     pages_ocr = []
     for nature, contenu, page in lire_lignes(chemins, ocr, pages_ocr):
+        if nature == "liasse":
+            lignes += contenu[0]
+            totaux += contenu[1]
+            continue
         if nature == "entetes":
             entetes_page[page] = contenu
             derniers = contenu
@@ -308,6 +361,9 @@ def extraire(chemins, classer=None, ocr=None) -> dict:
             if p in pc.postes(l["section"]):
                 l["poste"], l["classe_par_modele"] = p, True
     notes = _arbitrer_colonnes_actif(lignes, totaux)
+    if any(l["libelle"].endswith(")") and l.get("montants") == [] for l in lignes):
+        notes.append("Liasse fiscale reconnue : montants lus case par case grâce aux codes du formulaire "
+                     "(pages 2050 à 2053 ; les annexes ne sont pas lues).")
     etats = assembler(lignes, totaux)
     etats["pages_ocr"] = pages_ocr
     if pages_ocr:

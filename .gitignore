@@ -4,6 +4,7 @@ runs/
 # documents à analyser : jamais versionnés
 *.pdf
 !exemples/menuiserie_fictive.pdf
+!exemples/rapport_exemple.pdf
 
 # secrets et environnement
 .env

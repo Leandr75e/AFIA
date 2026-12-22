@@ -79,7 +79,10 @@ def _annee(etats, cle, dispo):
         dotations = c("Dotations aux amortissements sur immobilisations") + c("Dotations aux provisions sur immobilisations") \
             + c("Dotations aux provisions sur actif circulant") + c("Dotations aux provisions pour risques et charges")
         reprises = r("Reprises sur amortissements et provisions (exploitation)")
-        rex = ebe + reprises + r("Transferts de charges (exploitation)") + r("Autres produits") - dotations - c("Autres charges")
+        # Depuis la réforme du PCG (2025), les cessions d'immobilisations courantes passent en exploitation.
+        cessions, cedees = r("Produits des cessions d'immobilisations"), c("Valeurs comptables des immobilisations cédées")
+        rex = ebe + reprises + r("Transferts de charges (exploitation)") + r("Autres produits") + cessions \
+            - dotations - c("Autres charges") - cedees
         rfin = r("Produits financiers") + r("Reprises sur provisions (financières)") \
             + r("Produits nets sur cessions de valeurs mobilières de placement") - c("Charges financières") \
             - c("Charges nettes sur cessions de valeurs mobilières de placement")
@@ -92,7 +95,8 @@ def _annee(etats, cle, dispo):
         # CAF (méthode additive) : on retire ce qui n'est ni encaissé ni décaissé, et les cessions.
         caf = net + dotations + dot_exc - reprises - r("Reprises sur provisions (financières)") \
             - r("Reprises exceptionnelles sur amortissements et provisions") \
-            - r("Produits exceptionnels sur opérations en capital") + c("Charges exceptionnelles sur opérations en capital")
+            - r("Produits exceptionnels sur opérations en capital") + c("Charges exceptionnelles sur opérations en capital") \
+            - cessions + cedees
         out.update(chiffre_affaires=ca, marge_commerciale=marge, production_exercice=production, valeur_ajoutee=va,
                    ebe=ebe, resultat_exploitation=rex, resultat_financier=rfin, rcai=rcai,
                    resultat_exceptionnel=rexc, resultat_net=net, caf=caf,

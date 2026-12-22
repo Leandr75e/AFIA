@@ -15,6 +15,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from . import liasse
+
 TABLEAUX = "Table Recognition:"
 TEXTE = "Text Recognition:"
 RESOLUTION = 150
@@ -211,7 +213,8 @@ class AgentOCR:
             return []
         self.suivi(f"OCR page {numero + 1}, texte")
         texte = self._demander(image, TEXTE)
-        if texte.count("|") >= 15:  # tableau écrit avec des barres : la lecture en texte suffit
+        # Tableau écrit avec des barres, ou formulaire de liasse : la lecture en texte suffit.
+        if texte.count("|") >= 15 or liasse.est_un_texte_de_liasse(texte):
             return texte
         resultat = []
         groupes = blocs(rangees)

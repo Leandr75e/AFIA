@@ -1,0 +1,10 @@
+# Les documents sont confidentiels : l'interface n'écoute que sur cette machine
+# et Streamlit n'envoie aucune statistique d'usage.
+[server]
+address = "localhost"
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+primaryColor = "#1f5f8b"

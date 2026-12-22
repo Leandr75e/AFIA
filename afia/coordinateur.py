@@ -12,12 +12,15 @@ from datetime import datetime
 from pathlib import Path
 
 from . import agents, secteur as sec
+from . import plan_comptable as pc
 from .calcul import calculer
 from .config import Config
 from .controles import bloquant, controler
+from .diagnostic import diagnostiquer
 from .extraction import classeur_llm, extraire, ouvrir
 from .llm import ErreurLLM, Ollama
 from .ocr import AgentOCR, page_scannee
+from .pdf import en_pdf
 from .rapport import composer
 
 def _signature_du_code() -> str:
@@ -121,22 +124,42 @@ class Coordinateur:
         return AgentOCR(self.moteur_ocr, self.config.modele_ocr, mode,
                         cache=self.dossier / "etapes" / "ocr", suivi=self._dire)
 
-    def _lire(self, fichiers, ocr, llm_pret: bool, reprendre: bool):
+    def _lire(self, fichiers, ocr, llm_pret: bool, reprendre: bool, etape: str = "1_extraction"):
         """Extraction : le modèle de texte ne sert qu'à classer les libellés inconnus."""
         cle = _empreinte([f.read_bytes().hex() for f in fichiers], llm_pret and self.config.modele,
                          ocr and [ocr.mode, ocr.modele])
         try:
-            return self._etape("1_extraction", cle, reprendre=reprendre, fonction=lambda: extraire(
+            return self._etape(etape, cle, reprendre=reprendre, fonction=lambda: extraire(
                 [str(f) for f in fichiers], classeur_llm(self.llm) if llm_pret else None, ocr))
         except ErreurLLM as e:
             raise AnalyseImpossible(f"Lecture des documents impossible : {e}") from e
 
+    def _reprendre_n1(self, etats, ancien, controler_etats):
+        """Les montants de l'exercice précédent deviennent la colonne N-1."""
+        if not any(p["valeur_n"] for s in pc.SECTIONS for p in ancien[s]):
+            raise AnalyseImpossible("Aucun montant lu dans les documents de l'exercice précédent.")
+        for section in pc.SECTIONS:
+            valeurs = {p["nom"]: p["valeur_n"] for p in ancien[section]}
+            for poste in etats[section]:
+                poste["valeur_n_1"] = valeurs[poste["nom"]]
+        etats["notes_de_lecture"].append("Colonne N-1 : montants lus dans les documents de l'exercice précédent.")
+        for note in ancien["notes_de_lecture"]:
+            etats["notes_de_lecture"].append(f"Exercice précédent : {note}")
+        for controle in controler_etats(ancien):
+            if not controle["ok"]:
+                etats["notes_de_lecture"].append(f"Exercice précédent, écart sur « {controle['controle']} » : {controle['detail']}")
+
     # ----- déroulé -----
     def analyser(self, fichiers, nom: str, *, secteur: str = "", ville: str = "", taille: str = "",
-                 donnees_secteur=None, reprendre: bool = True) -> Path:
-        """Analyse les PDF fournis et retourne le chemin du rapport."""
+                 donnees_secteur=None, fichiers_n1=(), reprendre: bool = True) -> Path:
+        """Analyse les PDF fournis et retourne le chemin du rapport (.md, doublé d'un .pdf).
+
+        fichiers_n1 : documents de l'exercice précédent, quand ceux de N n'ont pas de colonne N-1
+        (la liasse officielle 2026 n'en a plus).
+        """
         fichiers = [Path(f) for f in fichiers]
-        absents = [str(f) for f in fichiers if not f.is_file()]
+        anciens = [Path(f) for f in fichiers_n1 or ()]
+        absents = [str(f) for f in fichiers + anciens if not f.is_file()]
         if not fichiers or absents:
             raise AnalyseImpossible(f"Fichier(s) introuvable(s) : {', '.join(absents) or 'aucun fourni'}")
         self.dossier = Path(self.config.dossier_runs) / nom_de_dossier(nom)
@@ -149,7 +172,7 @@ class Coordinateur:
         # 1. Extraction : l'agent OCR n'est mobilisé que si des pages l'exigent
         self._dire("1/5 Lecture des documents")
         mode = self.config.ocr
-        scans = mode == "toujours" or (mode == "auto" and any(page_scannee(p) for p in ouvrir([str(f) for f in fichiers])))
+        scans = mode == "toujours" or (mode == "auto" and any(page_scannee(p) for p in ouvrir([str(f) for f in fichiers + anciens])))
         ocr = self._agent_ocr(mode) if scans else None
         etats = self._lire(fichiers, ocr, llm_pret, reprendre)
         if mode == "auto" and not etats["pages_ocr"] and bloquant(controler(etats)):
@@ -157,9 +180,13 @@ class Coordinateur:
             if secours:
                 self._dire("Rien d'exploitable dans le texte du PDF : nouvel essai par OCR")
                 etats = self._lire(fichiers, secours, llm_pret, reprendre)
+        if anciens:
+            self._reprendre_n1(etats, self._lire(anciens, ocr, llm_pret, reprendre, "1_extraction_n1"), controler)
         par_ocr = f", dont {len(etats['pages_ocr'])} page(s) par OCR" if etats["pages_ocr"] else ""
         self.plan.append(f"Lecture : {len(etats['lignes_lues'])} lignes chiffrées lues dans "
                          f"{len(fichiers)} document(s){par_ocr}.")
+        if anciens:
+            self.plan.append(f"Exercice précédent : lu dans {len(anciens)} document(s) N-1 fourni(s).")
 
         # 2. Contrôles : le coordinateur décide s'il peut continuer
         self._dire("2/5 Contrôles de cohérence")
@@ -178,6 +205,13 @@ class Coordinateur:
         indicateurs = calculer(etats)
         (self.dossier / "etapes" / "3_indicateurs.json").write_text(
             json.dumps(indicateurs, ensure_ascii=False, indent=1), encoding="utf-8")
+
+        # Diagnostic : causes, points forts, points de vigilance et actions, par des règles
+        diagnostic = diagnostiquer(etats, indicateurs, controles)
+        (self.dossier / "etapes" / "4_diagnostic.json").write_text(
+            json.dumps(diagnostic, ensure_ascii=False, indent=1, default=lambda c: c.__dict__), encoding="utf-8")
+        self.plan.append(f"Diagnostic : {len(diagnostic['forces'])} point(s) fort(s), "
+                         f"{len(diagnostic['vigilances'])} point(s) de vigilance.")
 
         # 4. Secteur
         secteur_texte, comparaison = "", []
@@ -199,34 +233,35 @@ class Coordinateur:
             self.plan.append("Secteur : aucun repère fourni, comparaison non faite ; la demande de recherche est "
                              "prête dans recherche_sectorielle.txt.")
 
-        # 5. Analyses par les agents
-        analyses = {}
-        if llm_pret:
-            blocs = agents.construire_blocs(entreprise, etats, controles, indicateurs, secteur_texte)
-            connues = agents.differences(indicateurs)
-            connues |= set().union(*(agents.valeurs_de(blocs[b]) for b in blocs if blocs[b]))
-            for agent in agents.AGENTS:
-                if not agents.applicable(agent, blocs):
-                    self.plan.append(f"Agent « {agent.titre} » non lancé : données absentes.")
-                    continue
-                self._dire(f"4/5 Agent « {agent.titre} »")
-                cle = _empreinte(agents.dossier(agent, blocs), agent.mission, self.config.analyste)
-                try:
-                    a = self._etape(f"4_{agent.nom}", cle, reprendre=reprendre, fonction=lambda: agents.rediger(
-                        agent, blocs, self.llm, connues, journal=self.journal))
-                except ErreurLLM as e:
-                    self.plan.append(f"Agent « {agent.titre} » en échec : {e}")
-                    continue
-                analyses[agent.nom] = a
-                blocs["analyses"] += f"\n\n[{agent.titre}]\n{a['texte']}"
+        # 5. Rédaction : le modèle résume et commente le secteur ; le reste du texte vient déjà du code
+        matiere = agents.construire_matiere(entreprise, diagnostic, secteur_texte)
+        analyses, redigees = {}, 0
+        for agent in agents.AGENTS:
+            contenu = matiere[agent.nom]
+            if not contenu or not llm_pret:
+                continue
+            self._dire(f"4/5 Agent « {agent.titre} »")
+            cle = _empreinte(contenu, agent.mission, self.config.analyste)
+            try:
+                a = self._etape(f"5_{agent.nom}", cle, reprendre=reprendre, fonction=lambda: agents.rediger(
+                    agent, contenu, self.llm, journal=self.journal))
+            except ErreurLLM as e:
+                self.plan.append(f"Agent « {agent.titre} » en échec ({e}) : pas de texte rédigé.")
+                continue
+            analyses[agent.nom] = a
+            if a["secours"]:
+                self.plan.append(f"Agent « {agent.titre} » : texte refusé deux fois, écarté.")
+            else:
+                redigees += 1
                 correction = " après une correction" if a["essais"] > 1 else ""
-                restant = f", {len(a['non_verifies'])} chiffre(s) non retrouvé(s)" if a["non_verifies"] else ", chiffres vérifiés"
-                self.plan.append(f"Agent « {agent.titre} » : rédigé{correction}{restant}.")
+                self.plan.append(f"Agent « {agent.titre} » : rédigé{correction}, contrôles passés.")
 
         # 6. Rapport
         self._dire("5/5 Rédaction du rapport")
         rapport = self.dossier / "rapport.md"
-        rapport.write_text(composer(entreprise, etats, controles, indicateurs, analyses, self.plan,
-                                    self.config.analyste if analyses else "", comparaison), encoding="utf-8")
+        texte = composer(entreprise, etats, controles, indicateurs, diagnostic, analyses, self.plan,
+                         self.config.analyste if redigees else "", comparaison)
+        rapport.write_text(texte, encoding="utf-8")
+        en_pdf(texte, rapport.with_suffix(".pdf"), diagnostic, indicateurs)
         self.journal("fin", rapport=rapport.name)
         return rapport
