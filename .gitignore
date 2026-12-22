@@ -1,0 +1,14 @@
+# résultats d’analyses (contiennent des données d’entreprises)
+runs/
+
+# documents à analyser : jamais versionnés
+*.pdf
+!exemples/menuiserie_fictive.pdf
+
+# secrets et environnement
+.env
+.venv/
+__pycache__/
+*.pyc
+*.log
+.claude/

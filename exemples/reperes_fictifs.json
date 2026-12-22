@@ -1,0 +1,11 @@
+{
+  "avertissement": "Valeurs inventées pour la démonstration. Ne pas les utiliser pour juger une entreprise.",
+  "secteur": "Menuiserie",
+  "ratios_financiers_moyens": {
+    "marge_nette": "3 %",
+    "taux_marge_ebe": "8 %",
+    "autonomie_financiere": "35 %",
+    "liquidite_generale": "1,4 x",
+    "delai_clients_jours": "45 jours"
+  }
+}
