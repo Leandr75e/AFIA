@@ -116,7 +116,7 @@ corrigés et couverts par des tests. Quatre documents ne font pas une mesure d'e
 
 ## État du projet
 
-Commencé il y a deux ans pour le plaisir (une première version a fait l'objet d'une thèse), réécrit et terminé en accéléré en décembre 2026. Le produit est complet mais **n'a pas encore servi sur un dossier réel** : il est testé sur des documents d'exemple, des montants fictifs et les quelques comptes publiés décrits ci-dessus.
+Commencé il y a deux ans pour le plaisir (une première version de la méthode, rendue en devoir d'analyse financière, a obtenu 19/20), réécrit et terminé en accéléré en décembre 2026. Le produit est complet mais **n'a pas encore servi sur un dossier réel** : il est testé sur des documents d'exemple, des montants fictifs et les quelques comptes publiés décrits ci-dessus.
 
 ## Limites
 
